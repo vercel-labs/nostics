@@ -70,7 +70,7 @@ export default defineNuxtConfig({
           langs: ['tsx', 'vue', 'html', 'markdown', 'bash', 'shell'],
         },
       },
-      // transformers: ['~~/utils/comark-transformers.ts'],
+      // transformers: ['~~/utils/comark-transformer.ts'],
     },
   },
 
@@ -89,6 +89,22 @@ export default defineNuxtConfig({
 
   llms: {
     domain: 'https://nostics.dev',
+  },
+
+  vite: {
+    plugins: [
+      {
+        // Nuxt 4.7 still sets css.devSourcemap, deprecated in Vite 8
+        name: 'docs:css-dev-sourcemap',
+        config(config) {
+          const css = config.css
+          if (css?.devSourcemap === undefined) return
+          const value = css.devSourcemap
+          delete css.devSourcemap
+          return { dev: { sourcemap: { css: value } } }
+        },
+      },
+    ],
   },
 
   routeRules: {
