@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 
-const HOOKS_DIR = import.meta.dirname
+const HOOK = join(import.meta.dirname, 'nostics-hook.mjs')
 
 // same shape as lines written by the dev-server collector
 function logLine(name: string, why: string, line = 7) {
@@ -19,28 +19,41 @@ function logLine(name: string, why: string, line = 7) {
 
 let projectDir: string
 beforeEach(() => {
-  projectDir = mkdtempSync(join(tmpdir(), 'nostics-hooks-'))
+  projectDir = realpathSync(mkdtempSync(join(tmpdir(), 'nostics-hooks-')))
+  mkdirSync(join(projectDir, '.git'))
 })
 
-describe('consume-diagnostic', () => {
-  function runStop(input: object = {}) {
-    return spawnSync('node', [join(HOOKS_DIR, 'consume-diagnostic.mjs')], {
-      input: JSON.stringify(input),
-      env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir },
-      encoding: 'utf8',
-    })
-  }
-  const readLog = () => readFileSync(join(projectDir, '.nostics.log'), 'utf8')
+/**
+ * Runs the hook like an agent does. `claude` sets CLAUDE_PROJECT_DIR, Codex and fx only send
+ * the cwd on stdin.
+ */
+function runHook(
+  command: string,
+  { cwd = projectDir, agent = 'claude', input = {} as object } = {},
+) {
+  return spawnSync('node', [HOOK, command], {
+    cwd,
+    input: JSON.stringify({ cwd, ...input }),
+    env: { ...process.env, CLAUDE_PROJECT_DIR: agent === 'claude' ? projectDir : '' },
+    encoding: 'utf8',
+  })
+}
 
-  it('reports the first diagnostic and removes its duplicates', () => {
+describe('stop', () => {
+  const logFile = () => join(projectDir, '.nostics.log')
+  const readLog = () => readFileSync(logFile(), 'utf8')
+
+  it('forces the agent to continue with the first diagnostic and removes its duplicates', () => {
     const a = logLine('MONEY_W001', 'Unknown currency "EURO"')
     writeFileSync(
-      join(projectDir, '.nostics.log'),
+      logFile(),
       `${a}\n${a}\n${logLine('MONEY_W001', 'Unknown currency "EURO"', 12)}\n`,
     )
 
-    const res = runStop()
+    const res = runHook('stop')
 
+    // exit 0: agents ignore the JSON reason on exit 2
+    expect(res.status).toBe(0)
     expect(JSON.parse(res.stdout)).toMatchObject({ decision: 'block' })
     expect(JSON.parse(res.stdout).reason).toContain('Unknown currency \\"EURO\\"')
     expect(readLog()).toBe('')
@@ -50,44 +63,60 @@ describe('consume-diagnostic', () => {
     const a = logLine('MONEY_W001', 'Unknown currency "EURO"')
     const b = logLine('MONEY_W001', 'Unknown currency "XYZ"')
     const c = logLine('MONEY_E002', 'Negative amount')
-    writeFileSync(join(projectDir, '.nostics.log'), `${a}\n${b}\n${a}\n${c}\n`)
+    writeFileSync(logFile(), `${a}\n${b}\n${a}\n${c}\n`)
 
-    runStop()
+    runHook('stop')
 
     expect(readLog()).toBe(`${b}\n${c}\n`)
   })
 
-  it('lets Claude stop when the log is empty', () => {
-    writeFileSync(join(projectDir, '.nostics.log'), '')
+  it.each(['codex', 'fx'])('finds the log from a subfolder cwd in %s', (agent) => {
+    writeFileSync(logFile(), `${logLine('MONEY_W001', 'Unknown')}\n`)
+    const sub = join(projectDir, 'src')
+    mkdirSync(sub)
 
-    const res = runStop()
+    const res = runHook('stop', { cwd: sub, agent })
+
+    expect(JSON.parse(res.stdout).reason).toContain('MONEY_W001')
+    expect(readLog()).toBe('')
+  })
+
+  it('lets the agent stop after one forced continuation', () => {
+    const a = logLine('MONEY_W001', 'Unknown')
+    writeFileSync(logFile(), `${a}\n`)
+
+    const res = runHook('stop', { agent: 'codex', input: { stop_hook_active: true } })
+
+    expect(res.status).toBe(0)
+    expect(res.stdout).toBe('')
+    expect(readLog()).toBe(`${a}\n`)
+  })
+
+  it('lets the agent stop when the log is empty or missing', () => {
+    expect(runHook('stop').stdout).toBe('')
+    writeFileSync(logFile(), '')
+    const res = runHook('stop')
 
     expect(res.status).toBe(0)
     expect(res.stdout).toBe('')
   })
 })
 
-describe('check-vite-plugin', () => {
-  function runPrompt(cwd: string) {
-    return spawnSync(join(HOOKS_DIR, 'check-vite-plugin.sh'), {
-      cwd,
-      input: JSON.stringify({ prompt: 'hi', cwd }),
-      env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir },
-      encoding: 'utf8',
-    })
-  }
+describe('prompt', () => {
+  it.each(['claude', 'codex'])(
+    'asks to add the collector when the vite config misses it, from a subfolder in %s',
+    (agent) => {
+      writeFileSync(join(projectDir, 'vite.config.ts'), 'export default {}\n')
+      const sub = join(projectDir, 'src')
+      mkdirSync(sub)
 
-  it('asks to add the collector when the vite config misses it, from a subfolder', () => {
-    writeFileSync(join(projectDir, 'vite.config.ts'), 'export default {}\n')
-    const sub = join(projectDir, 'src')
-    mkdirSync(sub)
+      const res = runHook('prompt', { cwd: sub, agent })
 
-    const res = runPrompt(sub)
-
-    expect(JSON.parse(res.stdout).hookSpecificOutput.additionalContext).toContain(
-      'nosticsCollector',
-    )
-  })
+      expect(JSON.parse(res.stdout).hookSpecificOutput.additionalContext).toContain(
+        'nosticsCollector',
+      )
+    },
+  )
 
   it('does nothing when the collector is configured', () => {
     writeFileSync(
@@ -95,10 +124,14 @@ describe('check-vite-plugin', () => {
       'import { nosticsCollector } from "@nostics/unplugin/dev-server-collector"\n',
     )
 
-    expect(runPrompt(projectDir).stdout).toBe('')
+    expect(runHook('prompt').stdout).toBe('')
   })
 
   it('does nothing without a vite config', () => {
-    expect(runPrompt(projectDir).stdout).toBe('')
+    expect(runHook('prompt').stdout).toBe('')
   })
+})
+
+it('fails on an unknown command', () => {
+  expect(runHook('nope').status).toBe(1)
 })
