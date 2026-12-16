@@ -43,10 +43,10 @@ nuxt-og-image via Docus (zeroRuntime, takumi). Landing template: `docs/app/compo
 - takumi SVG gradients: default bbox units only (`x1/y1/x2/y2` in 0..1, explicit `offset`); `userSpaceOnUse` clamps the fill to the last stop.
 - Stale OG renders survive cache cleans via the Nuxt build cache: also `trash docs/.nuxt docs/node_modules/.cache/nuxt` before rebuilding.
 
-### Claude Plugin
+### Agent plugin
 
-This repo also contains a Claude Plugin
+This repo is also an agent plugin for Claude Code and Codex (Codex reads `.claude-plugin/marketplace.json` and `hooks/hooks.json`, and sets `CLAUDE_PLUGIN_ROOT`). fx has no plugins: it uses the same hook script from the `nostics-hook` bin of `@nostics/unplugin` (copied at build).
 
 - `.claude-plugin/plugin.json`: DO NOT update version, it's automated
-- `hooks/`: Claude Code hooks
+- `hooks/nostics-hook.mjs`: the only hook script (`prompt`, `stop`), Claude hook format, no dependencies. Do not rely on `CLAUDE_PROJECT_DIR` (Codex and fx do not set it) and always exit 0 with JSON (agents ignore the JSON reason on exit 2).
 - `skills/`: Agent skills
