@@ -20,6 +20,12 @@ const config: ViteUserConfig = defineConfig({
           },
         },
       },
+      {
+        test: {
+          name: 'hooks',
+          include: ['hooks/**/*.test.ts'],
+        },
+      },
       'packages/*',
     ],
     coverage: {
