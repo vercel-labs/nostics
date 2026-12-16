@@ -10,6 +10,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:net'
@@ -25,7 +26,7 @@ const SUMMARY_FILE = join(RESULTS_DIR, 'summary.jsonl')
 
 const CONDITIONS = ['none', 'vite', 'plugin', 'full'] as const
 type Condition = (typeof CONDITIONS)[number]
-// vite: collector is in vite.config. plugin: Claude plugin (hooks + skills) is loaded.
+// vite: collector is in vite.config. plugin: nostics agent hooks are loaded (Claude: the whole plugin).
 const CONDITION_SETUP: Record<Condition, { collector: boolean; agentPlugin: boolean }> = {
   none: { collector: false, agentPlugin: false },
   vite: { collector: true, agentPlugin: false },
@@ -35,7 +36,30 @@ const CONDITION_SETUP: Record<Condition, { collector: boolean; agentPlugin: bool
 
 interface AgentAdapter {
   supportsPlugin: boolean
-  command: (opts: { prompt: string; model?: string; plugin: boolean }) => [string, string[]]
+  command: (opts: {
+    prompt: string
+    model?: string
+    plugin: boolean
+    appDir: string
+  }) => [string, string[]]
+  /** installs the hooks in the app (before the init commit) */
+  setupPlugin?: (appDir: string) => void
+  /** undoes global state left by `setupPlugin` */
+  teardownPlugin?: (appDir: string) => void
+}
+
+const HOOK_SCRIPT = join(REPO_DIR, 'hooks/nostics-hook.mjs')
+
+/** project hooks in the Claude format (Codex, fx), using the repo script */
+function writeProjectHooks(file: string) {
+  const hook = (cmd: string) => [
+    { hooks: [{ type: 'command', command: `node "${HOOK_SCRIPT}" ${cmd}` }] },
+  ]
+  mkdirSync(resolve(file, '..'), { recursive: true })
+  writeFileSync(
+    file,
+    `${JSON.stringify({ hooks: { UserPromptSubmit: hook('prompt'), Stop: hook('stop') } }, null, 2)}\n`,
+  )
 }
 
 const AGENTS: Record<string, AgentAdapter> = {
@@ -64,28 +88,48 @@ const AGENTS: Record<string, AgentAdapter> = {
     ],
   },
   codex: {
-    supportsPlugin: false,
-    command: ({ prompt, model }) => [
+    supportsPlugin: true,
+    // same hooks as the plugin, as project hooks: installing the plugin needs a CODEX_HOME with auth
+    setupPlugin: (appDir) => writeProjectHooks(join(appDir, '.codex/hooks.json')),
+    command: ({ prompt, model, plugin, appDir }) => [
       'codex',
       [
         'exec',
         '--dangerously-bypass-approvals-and-sandbox',
         '--skip-git-repo-check',
         '--json',
+        ...(plugin
+          ? [
+              // project hooks load only in trusted projects, and each hook needs trust
+              '-c',
+              `projects."${appDir}".trust_level="trusted"`,
+              '--dangerously-bypass-hook-trust',
+            ]
+          : []),
         ...(model ? ['-m', model] : []),
         prompt,
       ],
     ],
   },
   fx: {
-    supportsPlugin: false,
-    command: ({ prompt, model }) => [
+    supportsPlugin: true,
+    // fx has no plugins: project hooks, trusted for this folder only
+    setupPlugin: (appDir) => {
+      writeProjectHooks(join(appDir, '.fx/hooks.json'))
+      execFileSync('fx', ['hook', 'trust'], { cwd: appDir, stdio: 'ignore' })
+    },
+    teardownPlugin: (appDir) => {
+      execFileSync('fx', ['hook', 'untrust'], { cwd: appDir, stdio: 'ignore' })
+    },
+    command: ({ prompt, model, plugin }) => [
       'fx',
       [
         'ask',
         '--full-access',
         '--stream-events',
         '--no-save',
+        // hooks are an experimental fx feature, off by default
+        ...(plugin ? ['--config', 'experimental.hooks=true'] : []),
         ...(model ? ['--model', model] : []),
         '--',
         prompt,
@@ -130,7 +174,7 @@ if (args.report) {
 }
 
 const agentName = positionals[0]
-const agent = agentName && AGENTS[agentName]
+const agent: AgentAdapter | undefined = agentName ? AGENTS[agentName] : undefined
 if (!agent) {
   console.error(`Usage: node eval/run.ts <${Object.keys(AGENTS).join('|')}> [-m model] [-c ${CONDITIONS.join(',')}] [-n runs] [--keep]
        node eval/run.ts --report`)
@@ -167,9 +211,10 @@ async function runOnce(condition: Condition) {
   const id = `${new Date().toISOString().replace(/[:.]/g, '-')}-${agentName}-${args.model ?? 'default'}-${condition}`
   const outDir = join(RESULTS_DIR, id)
   mkdirSync(outDir, { recursive: true })
-  const appDir = join(mkdtempSync(join(tmpdir(), 'nostics-eval-')), 'shop')
+  // real path: Codex matches trusted projects by path, and macOS tmpdir is a symlink
+  const appDir = join(realpathSync(mkdtempSync(join(tmpdir(), 'nostics-eval-'))), 'shop')
 
-  setupApp(appDir, collector)
+  setupApp(appDir, collector, agentPlugin ? agent!.setupPlugin : undefined)
 
   const port = await freePort()
   const url = `http://localhost:${port}/`
@@ -198,6 +243,7 @@ async function runOnce(condition: Condition) {
       prompt: prompt.replaceAll('{{url}}', url),
       model: args.model,
       plugin: agentPlugin,
+      appDir,
     })
     console.log(`→ ${condition}: running ${cmd} in ${appDir}`)
     const start = Date.now()
@@ -245,11 +291,14 @@ async function runOnce(condition: Condition) {
   } finally {
     ab(browser, 'close')
     stop(vite)
+    try {
+      if (agentPlugin) agent!.teardownPlugin?.(appDir)
+    } catch {}
     if (!args.keep) execFileSync('trash', [resolve(appDir, '..')])
   }
 }
 
-function setupApp(appDir: string, collector: boolean) {
+function setupApp(appDir: string, collector: boolean, setupPlugin?: (appDir: string) => void) {
   cpSync(join(EVAL_DIR, 'fixture'), appDir, { recursive: true })
   const devDependencies: Record<string, string> = {
     nostics: `file:${tarballs.nostics}`,
@@ -293,6 +342,7 @@ export default defineConfig({})
   })
   const git = (...a: string[]) => execFileSync('git', a, { cwd: appDir, stdio: 'ignore' })
   git('init', '-q')
+  setupPlugin?.(appDir)
   git('add', '-A')
   git('-c', 'user.name=eval', '-c', 'user.email=eval@localhost', 'commit', '-qm', 'init')
 }
