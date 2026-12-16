@@ -31,6 +31,9 @@
     "./strip-transform": "./dist/strip-transform.mjs",
     "./package.json": "./package.json"
   },
+  "bin": {
+    "nostics-hook": "./dist/nostics-hook.mjs"
+  },
   "files": [
     "dist"
   ],
