@@ -1,0 +1,19 @@
+{
+  "name": "@acme/money",
+  "type": "module",
+  "version": "2.3.1",
+  "description": "Tiny money formatting helpers",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.mjs"
+    }
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts"
+  ],
+  "peerDependencies": {
+    "nostics": "*"
+  }
+}

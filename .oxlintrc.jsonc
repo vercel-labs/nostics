@@ -27,6 +27,7 @@
     "**/__snapshots__/tsnapi/**",
     "dist",
     "scripts",
+    "eval",
     "**/CLAUDE.md",
   ],
 }
