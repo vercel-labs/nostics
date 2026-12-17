@@ -140,7 +140,21 @@ const AGENTS: Record<string, AgentAdapter> = {
     ],
   },
   opencode: {
-    supportsHooks: false,
+    supportsHooks: true,
+    // the nostics package ships the v2 plugin as ./server; load it from the app
+    setupHooks: (appDir) => {
+      writeFileSync(
+        join(appDir, 'opencode.json'),
+        `${JSON.stringify(
+          {
+            $schema: 'https://opencode.ai/config.json',
+            plugins: ['./node_modules/nostics/hooks/opencode'],
+          },
+          null,
+          2,
+        )}\n`,
+      )
+    },
     command: ({ prompt, model }) => [
       'opencode',
       ['run', '--auto', '--format', 'json', ...(model ? ['-m', model] : []), prompt],

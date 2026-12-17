@@ -25,7 +25,12 @@ const config: UserConfig = defineConfig({
   },
   target: 'esnext',
   sourcemap: true,
-  exports: true,
+  exports: {
+    // OpenCode loads the plugin from the package `./server` export
+    customExports: {
+      './server': './hooks/opencode/index.js',
+    },
+  },
   publint: true,
   plugins: [ApiSnapshot()],
 })
