@@ -185,6 +185,23 @@ describe('gemini', () => {
     expect(outputs[6]!.stdout).toBe('')
   })
 
+  it('keeps the cap when Gemini reruns BeforeAgent after each denial', () => {
+    const input = { session_id: `g-${projectDir}` }
+    runHook('gemini-prompt', { input })
+    const denials = []
+    for (let i = 0; i < 10; i++) {
+      writeFileSync(logFile(), `${logLine(`MONEY_W00${i}`, 'Unknown')}\n`)
+      const res = runHook('gemini-stop', { input: { ...input, stop_hook_active: i > 0 } })
+      if (!res.stdout) break
+      denials.push(JSON.parse(res.stdout).reason)
+      // a retry after a denial: the diagnostic was already delivered by AfterAgent
+      expect(runHook('gemini-prompt', { input }).stdout).toBe('')
+    }
+
+    expect(denials).toHaveLength(6)
+    expect(denials[5]).toContain('1 more')
+  })
+
   it('injects a pending diagnostic in BeforeAgent', () => {
     writeFileSync(logFile(), `${logLine('MONEY_W001', 'Unknown')}\n`)
 

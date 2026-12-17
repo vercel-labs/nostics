@@ -80,7 +80,9 @@ function geminiStop() {
 }
 
 function geminiPrompt() {
-  resetForced()
+  // Gemini reruns BeforeAgent after an AfterAgent denial: keep the count (AfterAgent resets it
+  // with stop_hook_active) and do not hand over a diagnostic outside of it
+  if (readForced() > 0) return
   // hand over a diagnostic that already happened, before the agent starts
   const diagnostic = takeDiagnostic(projectDir)
   if (diagnostic) {
