@@ -46,16 +46,18 @@ interface AgentAdapter {
   teardownHooks?: (appDir: string) => void
 }
 
-const HOOK_SCRIPT = join(REPO_DIR, 'hooks/nostics-hook.mjs')
+const HOOKS_DIR = join(REPO_DIR, 'hooks')
+// the CLI wrapper and its local imports
+const HOOK_FILES = ['nostics-hook.mjs', 'nostics-core.mjs']
 
 /**
  * Project hooks for Codex and fx (Claude hook format), using a copy of the
- * hook script: the app must never point back at this repo, or the agent can
+ * hook scripts: the app must never point back at this repo, or the agent can
  * read the eval and its scenario.
  */
 function writeProjectHooks(appDir: string, dir: string) {
   mkdirSync(join(appDir, dir), { recursive: true })
-  cpSync(HOOK_SCRIPT, join(appDir, dir, 'nostics-hook.mjs'))
+  for (const file of HOOK_FILES) cpSync(join(HOOKS_DIR, file), join(appDir, dir, file))
   const hook = (cmd: string) => [
     { hooks: [{ type: 'command', command: `node ${dir}/nostics-hook.mjs ${cmd}` }] },
   ]
