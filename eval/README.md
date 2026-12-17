@@ -16,20 +16,22 @@ After the agent stops, a fresh browser loads the page and the runner records:
 
 ## Conditions
 
-| condition | `nosticsCollector` in `vite.config.ts`       | nostics agent hooks |
-| --------- | -------------------------------------------- | ------------------- |
-| `none`    | no                                           | no                  |
-| `vite`    | yes                                          | no                  |
-| `plugin`  | no (the `UserPromptSubmit` hook must add it) | yes                 |
-| `full`    | yes                                          | yes                 |
+| condition | `nosticsCollector` in `vite.config.ts` | nostics agent hooks |
+| --------- | -------------------------------------- | ------------------- |
+| `none`    | no                                     | no                  |
+| `full`    | yes                                    | yes                 |
 
-How each agent loads the hooks (`hooks/nostics-hook.mjs`, the same script for all):
+In `full`, the collector is applied before the agent starts, and the runner waits until `.nostics.log` has the first diagnostic. The eval never asks the agent to install the plugin, so the diagnostic cannot depend on the agent's edits or on a mid-run Vite restart.
+
+With the hooks (`full`), the pending diagnostic is handed to the agent on its first prompt (`UserPromptSubmit`). A diagnostic that appears later is delivered when the agent stops (`Stop`). Without the hooks (`none`), nothing is collected: the agent only finds the warning if it runs the app and reads its own output.
+
+How each agent loads the hooks (`hooks/nostics-hook.mjs`):
 
 - `claude`: the whole plugin with `--plugin-dir` this repo (hooks and skills).
-- `codex`: `.codex/hooks.json` in the app, with `-c projects."<app>".trust_level="trusted" --dangerously-bypass-hook-trust`. Users get the same hooks from the plugin, but a plugin install needs a separate `CODEX_HOME`.
-- `fx`: `.fx/hooks.json` in the app, `fx hook trust` for the app folder (`fx hook untrust` after the run), and `--config experimental.hooks=true`.
+- `codex`: a copy of the hook script and `.codex/hooks.json` in the app, with `-c projects."<app>".trust_level="trusted" --dangerously-bypass-hook-trust`. Users get the same hooks from the plugin, but a plugin install needs a separate `CODEX_HOME`.
+- `fx`: a copy of the hook script and `.fx/hooks.json` in the app, `fx hook trust` for the app folder (`fx hook untrust` after the run), and `--config experimental.hooks=true`.
 
-Only the hooks are new for `codex` and `fx`: skills come from the user config, as in `none` and `vite`. `opencode` has no `plugin` or `full` condition.
+The app never references this repo: the hook script and the packed tarballs are copied into the app, so the agent cannot read the eval and its metrics. `opencode` has no `full` condition.
 
 ## Run
 
@@ -39,11 +41,11 @@ You need `pnpm`, `agent-browser`, and the agent CLI. Build the repo first: the r
 pnpm build
 
 node eval/run.ts noop -c none          # harness check: expect fixed=false, productKept=true
-node eval/run.ts claude -m sonnet -n 3 # all 4 conditions, 3 times each
-node eval/run.ts claude -m opus -c none,full
-node eval/run.ts codex -m gpt-5.5      # all 4 conditions
-node eval/run.ts fx -c vite,full       # default fx model
-node eval/run.ts opencode -m anthropic/claude-sonnet-5-5
+node eval/run.ts claude -m sonnet -n 3 # both conditions, 3 times each
+node eval/run.ts claude -m opus -c full
+node eval/run.ts codex -m gpt-5.5      # both conditions
+node eval/run.ts fx                    # default fx model, both conditions
+node eval/run.ts opencode -m anthropic/claude-sonnet-5-5 # none only: no hooks support
 node eval/run.ts --report              # table of all results so far
 ```
 

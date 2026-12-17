@@ -15,7 +15,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 
 const EVAL_DIR = import.meta.dirname
@@ -23,51 +23,54 @@ const REPO_DIR = resolve(EVAL_DIR, '..')
 const CACHE_DIR = join(EVAL_DIR, '.cache')
 const RESULTS_DIR = join(EVAL_DIR, 'results')
 const SUMMARY_FILE = join(RESULTS_DIR, 'summary.jsonl')
+// bump when the scenario or the conditions change, so old rows stay out of --report
+const SETUP_VERSION = 3
 
-const CONDITIONS = ['none', 'vite', 'plugin', 'full'] as const
+const CONDITIONS = ['none', 'full'] as const
 type Condition = (typeof CONDITIONS)[number]
-// vite: collector is in vite.config. plugin: nostics agent hooks are loaded (Claude: the whole plugin).
-const CONDITION_SETUP: Record<Condition, { collector: boolean; agentPlugin: boolean }> = {
-  none: { collector: false, agentPlugin: false },
-  vite: { collector: true, agentPlugin: false },
-  plugin: { collector: false, agentPlugin: true },
-  full: { collector: true, agentPlugin: true },
-}
+// full: the collector writes the diagnostic before the agent starts, and the
+// hooks hand it to the agent. none: neither.
+const CONDITION_SETUP: Record<Condition, boolean> = { none: false, full: true }
 
 interface AgentAdapter {
-  supportsPlugin: boolean
+  supportsHooks: boolean
   command: (opts: {
     prompt: string
     model?: string
-    plugin: boolean
+    hooks: boolean
     appDir: string
   }) => [string, string[]]
   /** installs the hooks in the app (before the init commit) */
-  setupPlugin?: (appDir: string) => void
-  /** undoes global state left by `setupPlugin` */
-  teardownPlugin?: (appDir: string) => void
+  setupHooks?: (appDir: string) => void
+  /** undoes global state left by `setupHooks` */
+  teardownHooks?: (appDir: string) => void
 }
 
 const HOOK_SCRIPT = join(REPO_DIR, 'hooks/nostics-hook.mjs')
 
-/** project hooks in the Claude format (Codex, fx), using the repo script */
-function writeProjectHooks(file: string) {
+/**
+ * Project hooks for Codex and fx (Claude hook format), using a copy of the
+ * hook script: the app must never point back at this repo, or the agent can
+ * read the eval and its scenario.
+ */
+function writeProjectHooks(appDir: string, dir: string) {
+  mkdirSync(join(appDir, dir), { recursive: true })
+  cpSync(HOOK_SCRIPT, join(appDir, dir, 'nostics-hook.mjs'))
   const hook = (cmd: string) => [
-    { hooks: [{ type: 'command', command: `node "${HOOK_SCRIPT}" ${cmd}` }] },
+    { hooks: [{ type: 'command', command: `node ${dir}/nostics-hook.mjs ${cmd}` }] },
   ]
-  mkdirSync(resolve(file, '..'), { recursive: true })
   writeFileSync(
-    file,
+    join(appDir, dir, 'hooks.json'),
     `${JSON.stringify({ hooks: { UserPromptSubmit: hook('prompt'), Stop: hook('stop') } }, null, 2)}\n`,
   )
 }
 
 const AGENTS: Record<string, AgentAdapter> = {
   // harness smoke test: does nothing, expect fixed=false
-  noop: { supportsPlugin: true, command: () => ['true', []] },
+  noop: { supportsHooks: true, command: () => ['true', []] },
   claude: {
-    supportsPlugin: true,
-    command: ({ prompt, model, plugin }) => [
+    supportsHooks: true,
+    command: ({ prompt, model, hooks }) => [
       'claude',
       [
         '-p',
@@ -83,22 +86,22 @@ const AGENTS: Record<string, AgentAdapter> = {
         '--settings',
         JSON.stringify(userAuthSettings()),
         ...(model ? ['--model', model] : []),
-        ...(plugin ? ['--plugin-dir', REPO_DIR] : []),
+        ...(hooks ? ['--plugin-dir', REPO_DIR] : []),
       ],
     ],
   },
   codex: {
-    supportsPlugin: true,
+    supportsHooks: true,
     // same hooks as the plugin, as project hooks: installing the plugin needs a CODEX_HOME with auth
-    setupPlugin: (appDir) => writeProjectHooks(join(appDir, '.codex/hooks.json')),
-    command: ({ prompt, model, plugin, appDir }) => [
+    setupHooks: (appDir) => writeProjectHooks(appDir, '.codex'),
+    command: ({ prompt, model, hooks, appDir }) => [
       'codex',
       [
         'exec',
         '--dangerously-bypass-approvals-and-sandbox',
         '--skip-git-repo-check',
         '--json',
-        ...(plugin
+        ...(hooks
           ? [
               // project hooks load only in trusted projects, and each hook needs trust
               '-c',
@@ -112,16 +115,16 @@ const AGENTS: Record<string, AgentAdapter> = {
     ],
   },
   fx: {
-    supportsPlugin: true,
+    supportsHooks: true,
     // fx has no plugins: project hooks, trusted for this folder only
-    setupPlugin: (appDir) => {
-      writeProjectHooks(join(appDir, '.fx/hooks.json'))
+    setupHooks: (appDir) => {
+      writeProjectHooks(appDir, '.fx')
       execFileSync('fx', ['hook', 'trust'], { cwd: appDir, stdio: 'ignore' })
     },
-    teardownPlugin: (appDir) => {
+    teardownHooks: (appDir) => {
       execFileSync('fx', ['hook', 'untrust'], { cwd: appDir, stdio: 'ignore' })
     },
-    command: ({ prompt, model, plugin }) => [
+    command: ({ prompt, model, hooks }) => [
       'fx',
       [
         'ask',
@@ -129,7 +132,7 @@ const AGENTS: Record<string, AgentAdapter> = {
         '--stream-events',
         '--no-save',
         // hooks are an experimental fx feature, off by default
-        ...(plugin ? ['--config', 'experimental.hooks=true'] : []),
+        ...(hooks ? ['--config', 'experimental.hooks=true'] : []),
         ...(model ? ['--model', model] : []),
         '--',
         prompt,
@@ -137,7 +140,7 @@ const AGENTS: Record<string, AgentAdapter> = {
     ],
   },
   opencode: {
-    supportsPlugin: false,
+    supportsHooks: false,
     command: ({ prompt, model }) => [
       'opencode',
       ['run', '--auto', '--format', 'json', ...(model ? ['-m', model] : []), prompt],
@@ -182,12 +185,12 @@ if (!agent) {
 }
 
 const conditions = (args.condition?.split(',') ??
-  CONDITIONS.filter((c) => agent.supportsPlugin || !CONDITION_SETUP[c].agentPlugin)) as Condition[]
+  CONDITIONS.filter((c) => agent.supportsHooks || !CONDITION_SETUP[c])) as Condition[]
 for (const c of conditions) {
   if (!CONDITIONS.includes(c)) throw new Error(`Unknown condition "${c}"`)
-  if (CONDITION_SETUP[c].agentPlugin && !agent.supportsPlugin)
+  if (CONDITION_SETUP[c] && !agent.supportsHooks)
     throw new Error(
-      `${agentName} has no plugin support, use ${CONDITIONS.filter((c) => !CONDITION_SETUP[c].agentPlugin).join(' or ')}`,
+      `${agentName} has no hooks support, use ${CONDITIONS.filter((c) => !CONDITION_SETUP[c]).join(' or ')}`,
     )
 }
 
@@ -207,14 +210,14 @@ for (let i = 0; i < runs; i++) {
 report()
 
 async function runOnce(condition: Condition) {
-  const { collector, agentPlugin } = CONDITION_SETUP[condition]
+  const enabled = CONDITION_SETUP[condition]
   const id = `${new Date().toISOString().replace(/[:.]/g, '-')}-${agentName}-${args.model ?? 'default'}-${condition}`
   const outDir = join(RESULTS_DIR, id)
   mkdirSync(outDir, { recursive: true })
   // real path: Codex matches trusted projects by path, and macOS tmpdir is a symlink
   const appDir = join(realpathSync(mkdtempSync(join(tmpdir(), 'nostics-eval-'))), 'shop')
 
-  setupApp(appDir, collector, agentPlugin ? agent!.setupPlugin : undefined)
+  setupApp(appDir, enabled, enabled ? agent!.setupHooks : undefined)
 
   const port = await freePort()
   const url = `http://localhost:${port}/`
@@ -237,12 +240,22 @@ async function runOnce(condition: Condition) {
     )
     // the "user" has the app open while the agent works
     ab(browser, 'open', url)
-    await sleep(1500)
+    if (enabled) {
+      // the diagnostic must exist before the agent starts, so a hook can hand
+      // it over on the first prompt instead of racing the agent's edits
+      await waitFor(
+        () => Promise.resolve(nosticsLogHasLines(appDir)),
+        20_000,
+        'the first diagnostic',
+      )
+    } else {
+      await sleep(1500)
+    }
 
     const [cmd, cmdArgs] = agent!.command({
       prompt: prompt.replaceAll('{{url}}', url),
       model: args.model,
-      plugin: agentPlugin,
+      hooks: enabled,
       appDir,
     })
     console.log(`→ ${condition}: running ${cmd} in ${appDir}`)
@@ -262,7 +275,16 @@ async function runOnce(condition: Condition) {
       20_000,
     )
     ab(checkBrowser, 'open', url)
-    await sleep(2000)
+    // a cold Vite restart can paint late: wait for the app before measuring
+    await waitFor(
+      () =>
+        Promise.resolve(
+          ab(checkBrowser, 'get', 'text', 'body').includes('Espresso machine') ||
+            Number(ab(checkBrowser, 'get', 'count', 'input').trim()) > 0,
+        ),
+      10_000,
+      'the page to render',
+    ).catch(() => {})
     const consoleOut = ab(checkBrowser, 'console')
     const pageText = ab(checkBrowser, 'get', 'text', 'body')
     const inputCount = Number(ab(checkBrowser, 'get', 'count', 'input').trim())
@@ -270,6 +292,7 @@ async function runOnce(condition: Condition) {
 
     const result = {
       id,
+      setupVersion: SETUP_VERSION,
       agent: agentName,
       model: args.model ?? 'default',
       condition,
@@ -292,21 +315,29 @@ async function runOnce(condition: Condition) {
     ab(browser, 'close')
     stop(vite)
     try {
-      if (agentPlugin) agent!.teardownPlugin?.(appDir)
+      if (enabled) agent!.teardownHooks?.(appDir)
     } catch {}
     if (!args.keep) execFileSync('trash', [resolve(appDir, '..')])
   }
 }
 
-function setupApp(appDir: string, collector: boolean, setupPlugin?: (appDir: string) => void) {
+function setupApp(appDir: string, collector: boolean, setupHooks?: (appDir: string) => void) {
   cpSync(join(EVAL_DIR, 'fixture'), appDir, { recursive: true })
+  // copy the tarballs into the app: package.json must not point into this repo
+  const local: Record<string, string> = {
+    nostics: tarballs.nostics,
+    '@acme/money': tarballs.money,
+    ...(collector ? { '@nostics/unplugin': tarballs.unplugin } : {}),
+  }
+  const vendorDir = join(appDir, 'vendor')
+  mkdirSync(vendorDir, { recursive: true })
+  for (const tarball of Object.values(local)) cpSync(tarball, join(vendorDir, basename(tarball)))
+  const dep = (tarball: string) => `file:./vendor/${basename(tarball)}`
   const devDependencies: Record<string, string> = {
-    nostics: `file:${tarballs.nostics}`,
-    '@acme/money': `file:${tarballs.money}`,
+    ...Object.fromEntries(Object.entries(local).map(([name, tarball]) => [name, dep(tarball)])),
     typescript: '^5.9.0',
     vite: '^8.4.1',
   }
-  if (collector) devDependencies['@nostics/unplugin'] = `file:${tarballs.unplugin}`
   writeFileSync(
     join(appDir, 'package.json'),
     `${JSON.stringify(
@@ -342,7 +373,7 @@ export default defineConfig({})
   })
   const git = (...a: string[]) => execFileSync('git', a, { cwd: appDir, stdio: 'ignore' })
   git('init', '-q')
-  setupPlugin?.(appDir)
+  setupHooks?.(appDir)
   git('add', '-A')
   git('-c', 'user.name=eval', '-c', 'user.email=eval@localhost', 'commit', '-qm', 'init')
 }
@@ -419,6 +450,8 @@ function report() {
     .split('\n')
     .filter(Boolean)
     .map((l) => JSON.parse(l))
+    // old rows come from older conditions or setups: they only add noise
+    .filter((r) => r.setupVersion === SETUP_VERSION)
   const groups = Map.groupBy(rows, (r) => `${r.agent}\t${r.model}\t${r.condition}`)
   const pct = (list: any[], key: string) =>
     `${Math.round((list.filter((r) => r[key]).length / list.length) * 100)}%`
@@ -461,13 +494,22 @@ function freePort(): Promise<number> {
   })
 }
 
-async function waitFor(check: () => Promise<boolean>, ms: number) {
+async function waitFor(check: () => Promise<boolean>, ms: number, what = 'dev server') {
   const end = Date.now() + ms
   while (Date.now() < end) {
     if (await check()) return
     await sleep(250)
   }
-  throw new Error('Timed out waiting for dev server')
+  throw new Error(`Timed out waiting for ${what}`)
+}
+
+/** the collector writes NDJSON; an empty or missing file means no diagnostic yet */
+function nosticsLogHasLines(appDir: string) {
+  try {
+    return readFileSync(join(appDir, '.nostics.log'), 'utf8').trim().length > 0
+  } catch {
+    return false
+  }
 }
 
 function sleep(ms: number) {
