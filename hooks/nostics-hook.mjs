@@ -4,7 +4,7 @@
 //        nostics-hook gemini-prompt (BeforeAgent) | nostics-hook gemini-stop (AfterAgent)
 
 import { createHash } from 'node:crypto'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -24,13 +24,7 @@ const cwd = resolve(input.cwd || process.cwd())
 const projectDir = projectDirFrom(cwd, process.env.CLAUDE_PROJECT_DIR || undefined)
 
 // each hook run is a new process: keep the forced continuation count in a temp file
-const counterFile = join(
-  tmpdir(),
-  `nostics-hook-${createHash('sha256')
-    .update(input.session_id || projectDir)
-    .digest('hex')
-    .slice(0, 16)}`,
-)
+const counterFile = counterPath()
 
 const command = process.argv[2]
 if (command === 'stop') stop()
@@ -106,17 +100,41 @@ function geminiPrompt() {
   })
 }
 
+function counterPath() {
+  // other users can plant symlinks in a shared temp dir: only use a dir that only we can write to
+  const uid = process.getuid?.()
+  const dir = join(tmpdir(), `nostics-hook-${uid ?? 'user'}`)
+  try {
+    mkdirSync(dir, { mode: 0o700 })
+  } catch {}
+  try {
+    const stat = lstatSync(dir)
+    if (!stat.isDirectory()) return
+    if (uid !== undefined && (stat.uid !== uid || stat.mode & 0o077)) return
+  } catch {
+    return
+  }
+  const name = createHash('sha256')
+    .update(input.session_id || projectDir)
+    .digest('hex')
+    .slice(0, 16)
+  return join(dir, name)
+}
+
 function nextStopReason() {
+  // without a safe counter, the continuation cap cannot work: let the agent stop
+  if (!counterFile) return
   // a stop that no hook forced starts a new count
   if (input.stop_hook_active === false) resetForced()
   const forced = readForced()
   const text = stopReason(projectDir, forced)
-  if (text) writeFileSync(counterFile, String(forced + 1))
+  if (text) writeForced(forced + 1)
   else resetForced()
   return text
 }
 
 function readForced() {
+  if (!counterFile) return 0
   try {
     return Number(readFileSync(counterFile, 'utf8')) || 0
   } catch {
@@ -124,8 +142,20 @@ function readForced() {
   }
 }
 
+function writeForced(count) {
+  // exclusive create plus rename never follows a symlink at either path
+  const tmp = `${counterFile}.${process.pid}`
+  try {
+    rmSync(tmp, { force: true })
+    writeFileSync(tmp, String(count), { flag: 'wx', mode: 0o600 })
+    renameSync(tmp, counterFile)
+  } catch {
+    rmSync(tmp, { force: true })
+  }
+}
+
 function resetForced() {
-  rmSync(counterFile, { force: true })
+  if (counterFile) rmSync(counterFile, { force: true })
 }
 
 function output(json) {

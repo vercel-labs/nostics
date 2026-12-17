@@ -1,5 +1,14 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -29,12 +38,12 @@ beforeEach(() => {
  */
 function runHook(
   command: string,
-  { cwd = projectDir, agent = 'claude', input = {} as object } = {},
+  { cwd = projectDir, agent = 'claude', input = {} as object, env = {} } = {},
 ) {
   return spawnSync('node', [HOOK, command], {
     cwd,
     input: JSON.stringify({ cwd, ...input }),
-    env: { ...process.env, CLAUDE_PROJECT_DIR: agent === 'claude' ? projectDir : '' },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: agent === 'claude' ? projectDir : '', ...env },
     encoding: 'utf8',
   })
 }
@@ -115,6 +124,61 @@ describe('stop', () => {
     const res = runHook('stop', { input: { ...input, stop_hook_active: true } })
 
     expect(JSON.parse(res.stdout).reason).toContain('MONEY_E002')
+  })
+
+  describe('shared temp dir', () => {
+    let sharedTmp: string
+    let victim: string
+    const env = () => ({ TMPDIR: sharedTmp, TMP: sharedTmp, TEMP: sharedTmp })
+    const counterName = () => createHash('sha256').update(projectDir).digest('hex').slice(0, 16)
+
+    beforeEach(() => {
+      sharedTmp = realpathSync(mkdtempSync(join(tmpdir(), 'nostics-shared-')))
+      victim = join(projectDir, 'victim.txt')
+      writeFileSync(victim, 'keep me')
+      writeFileSync(logFile(), `${logLine('MONEY_W001', 'Unknown')}\n`)
+    })
+
+    it.skipIf(process.platform === 'win32')(
+      'does not follow a symlink planted at a predictable counter path',
+      () => {
+        symlinkSync(victim, join(sharedTmp, `nostics-hook-${counterName()}`))
+
+        const res = runHook('stop', { env: env() })
+
+        expect(JSON.parse(res.stdout).reason).toContain('MONEY_W001')
+        expect(readFileSync(victim, 'utf8')).toBe('keep me')
+      },
+    )
+
+    it.skipIf(process.platform === 'win32')(
+      'does not use a counter dir that other users can write to',
+      () => {
+        const dir = join(sharedTmp, `nostics-hook-${process.getuid!()}`)
+        mkdirSync(dir)
+        chmodSync(dir, 0o777)
+        symlinkSync(victim, join(dir, counterName()))
+
+        const res = runHook('stop', { env: env() })
+
+        expect(res.status).toBe(0)
+        expect(readFileSync(victim, 'utf8')).toBe('keep me')
+        // the diagnostic waits for a stop that can count continuations
+        expect(res.stdout).toBe('')
+        expect(readLog()).not.toBe('')
+      },
+    )
+
+    it.skipIf(process.platform === 'win32')('does not use a symlinked counter dir', () => {
+      const target = mkdtempSync(join(tmpdir(), 'nostics-attacker-'))
+      symlinkSync(victim, join(target, counterName()))
+      symlinkSync(target, join(sharedTmp, `nostics-hook-${process.getuid!()}`))
+
+      const res = runHook('stop', { env: env() })
+
+      expect(res.stdout).toBe('')
+      expect(readFileSync(victim, 'utf8')).toBe('keep me')
+    })
   })
 
   it('lets the agent stop when the log is empty or missing', () => {
