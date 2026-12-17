@@ -29,7 +29,7 @@ Monorepo (pnpm workspaces): root is the `nostics` package, publishable packages 
 When adding, removing, renaming, or moving an export, update together:
 
 - `src/index.ts` (root `nostics` exports) plus the `src/**` file that owns it.
-- A subpath export needs matching entries in `package.json` `exports` and `tsdown.config.ts` `entry` (e.g. `nostics/formatters/ansi`). Same rule inside `packages/unplugin/`.
+- A subpath export needs matching entries in `package.json` `exports` and `tsdown.config.ts` `entry` (e.g. `nostics/formatters/ansi`). Same rule inside `packages/unplugin/`. Files shipped as-is, like the agent plugins, use `tsdown.config.ts` `exports.customExports` instead of an `entry`.
 - `docs/content/**`: import paths and the API/installation tables.
 - `demo-lib/` and the `packages/unplugin/src/tree-shake.test.ts` nostics stub when they use the symbol.
 - New side-effect-free factory: add `/* @__NO_SIDE_EFFECTS__ */` to its definition (so bundlers tree-shake calls), and if it's a root export used in `defineDiagnostics()`, add it to `PURE_FACTORIES` in `packages/unplugin/src/transform.ts`.
@@ -45,8 +45,12 @@ nuxt-og-image via Docus (zeroRuntime, takumi). Landing template: `docs/app/compo
 
 ### Agent plugin
 
-This repo is also an agent plugin for Claude Code and Codex (Codex reads `.claude-plugin/marketplace.json` and `hooks/hooks.json`, and sets `CLAUDE_PLUGIN_ROOT`). fx has no plugins: it uses the same hook script from the `nostics-hook` bin of `@nostics/unplugin` (copied at build).
+This repo is also an agent plugin for Claude Code, Codex, Gemini CLI, pi, and OpenCode. Codex reads `.claude-plugin/marketplace.json` and `hooks/hooks.json`, and sets `CLAUDE_PLUGIN_ROOT`. Gemini CLI reads the root `gemini-extension.json` and `hooks/hooks.json` (same file, different event names). pi reads the `pi.extensions` field in the root `package.json`. OpenCode loads the `./server` export of the root package. fx has no plugins: it uses the `nostics-hook` bin of `@nostics/unplugin` (copied at build).
 
 - `.claude-plugin/plugin.json`: DO NOT update version, it's automated
-- `hooks/nostics-hook.mjs`: the only hook script (`prompt`, `stop`), Claude hook format, no dependencies. Do not rely on `CLAUDE_PROJECT_DIR` (Codex and fx do not set it) and always exit 0 with JSON (agents ignore the JSON reason on exit 2).
+- `hooks/nostics-core.mjs`: shared log logic (find the project, consume a diagnostic, build the reason, detect a missing collector)
+- `hooks/nostics-hook.mjs`: CLI wrapper (`prompt`, `stop`, `gemini-prompt`, `gemini-stop`), no dependencies. Do not rely on `CLAUDE_PROJECT_DIR` (Codex and fx do not set it) and always exit 0 with JSON (agents ignore the JSON reason on exit 2).
+- `hooks/pi/nostics.js`: pi extension (`before_agent_start`, `agent_before_settle`)
+- `hooks/opencode/index.js`: OpenCode v2 plugin (`prompt`, `experimental.idle`)
+- `hooks/hooks.json`: Claude/Codex hooks plus Gemini `BeforeAgent`/`AfterAgent` hooks. Claude ignores the Gemini events with a warning, which is expected.
 - `skills/`: Agent skills

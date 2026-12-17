@@ -84,15 +84,19 @@ import { mergeDiagnostics } from 'nostics'
 export const diagnostics = mergeDiagnostics(buildDiagnostics, runtimeDiagnostics)
 ```
 
-## Claude Code plugin
+## Agent plugins
 
-Install the plugin to give Claude skills for your diagnostic catalog:
+Install the plugin to give your agent skills for your diagnostic catalog:
 
 ```bash
 claude plugin add https://github.com/vercel-labs/nostics
+codex plugin marketplace add vercel-labs/nostics && codex plugin add nostics@vercel-labs
+gemini extensions install https://github.com/vercel-labs/nostics
+pi install npm:nostics
+opencode plugin add nostics
 ```
 
-Claude will automatically pick up the `nostics` API reference and an `add-diagnostic` skill that finds the right catalog, chooses the next free code, and wires the call site.
+Each agent gets the `nostics` API reference and an `add-diagnostic` skill that finds the right catalog, chooses the next free code, and wires the call site. The hooks also make the agent fix runtime diagnostics before it finishes its turn.
 
 ## Agent skills
 

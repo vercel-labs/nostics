@@ -30,8 +30,9 @@ How each agent loads the hooks (`hooks/nostics-hook.mjs`):
 - `claude`: the whole plugin with `--plugin-dir` this repo (hooks and skills).
 - `codex`: a copy of the hook script and `.codex/hooks.json` in the app, with `-c projects."<app>".trust_level="trusted" --dangerously-bypass-hook-trust`. Users get the same hooks from the plugin, but a plugin install needs a separate `CODEX_HOME`.
 - `fx`: a copy of the hook script and `.fx/hooks.json` in the app, `fx hook trust` for the app folder (`fx hook untrust` after the run), and `--config experimental.hooks=true`.
+- `opencode`: an `opencode.json` that loads the nostics v2 plugin from the packed `nostics` package in the app.
 
-The app never references this repo: the hook script and the packed tarballs are copied into the app, so the agent cannot read the eval and its metrics. `opencode` has no `full` condition.
+The app never references this repo: the hook script and the packed tarballs are copied into the app, so the agent cannot read the eval and its metrics. pi and Gemini CLI are not part of the eval yet.
 
 ## Run
 
@@ -45,7 +46,7 @@ node eval/run.ts claude -m sonnet -n 3 # both conditions, 3 times each
 node eval/run.ts claude -m opus -c full
 node eval/run.ts codex -m gpt-5.5      # both conditions
 node eval/run.ts fx                    # default fx model, both conditions
-node eval/run.ts opencode -m anthropic/claude-sonnet-5-5 # none only: no hooks support
+node eval/run.ts opencode -m anthropic/claude-sonnet-5-5 # both conditions
 node eval/run.ts --report              # table of all results so far
 ```
 
