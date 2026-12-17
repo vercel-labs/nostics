@@ -1,3 +1,4 @@
+import type { Diagnostic, DiagnosticJSON } from 'nostics'
 import type { FileReporterOptions } from 'nostics/reporters/node'
 import type { UnpluginInstance } from 'unplugin'
 import { existsSync, writeFileSync } from 'node:fs'
@@ -71,13 +72,35 @@ export const nosticsCollector: UnpluginInstance<NosticsCollectorOptions | undefi
 
           log('listening for diagnostics on ws')
 
-          server.ws.on('nostics:report', (data) => {
-            // TODO: validate data shape
-            log('received diagnostic', data.name ?? data)
-            reporter(data, {})
+          server.ws.on('nostics:report', (data: unknown) => {
+            if (!isDiagnosticJSON(data)) {
+              log('dropped invalid diagnostic')
+              return
+            }
+            log('received diagnostic', data.name)
+            reporter(data as unknown as Diagnostic, {})
             log('wrote diagnostic to', displayPath)
           })
         },
       },
     }
   })
+
+const CODE_RE = /^[\w.:-]{1,64}$/
+const MAX_SIZE = 64 * 1024
+
+// any client of the dev server can send this event: agents read the log
+function isDiagnosticJSON(data: unknown): data is DiagnosticJSON {
+  if (!data || typeof data !== 'object') return false
+  const d = data as Record<string, unknown>
+  if (typeof d.name !== 'string' || !CODE_RE.test(d.name)) return false
+  if (typeof d.why !== 'string') return false
+  if ((['fix', 'docs', 'stack'] as const).some((k) => d[k] != null && typeof d[k] !== 'string')) {
+    return false
+  }
+  try {
+    return JSON.stringify(data).length <= MAX_SIZE
+  } catch {
+    return false
+  }
+}

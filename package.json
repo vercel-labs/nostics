@@ -16,7 +16,9 @@
     "url": "git+https://github.com/vercel-labs/nostics.git"
   },
   "bugs": "https://github.com/vercel-labs/nostics/issues",
-  "keywords": [],
+  "keywords": [
+    "pi-package"
+  ],
   "sideEffects": false,
   "exports": {
     ".": "./dist/index.mjs",
@@ -25,13 +27,26 @@
     "./reporters/dev": "./dist/reporters/dev.mjs",
     "./reporters/fetch": "./dist/reporters/fetch.mjs",
     "./reporters/node": "./dist/reporters/node.mjs",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./server": "./hooks/opencode/index.js"
   },
   "types": "./dist/index.d.mts",
   "files": [
     "dist",
-    "skills"
+    "skills",
+    "hooks/nostics-core.mjs",
+    "hooks/nostics-hook.mjs",
+    "hooks/opencode",
+    "hooks/pi"
   ],
+  "pi": {
+    "extensions": [
+      "./hooks/pi/nostics.js"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  },
   "scripts": {
     "build": "tsdown && pnpm --filter \"./packages/*\" run build",
     "dev": "vitest",

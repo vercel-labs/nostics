@@ -1,7 +1,7 @@
 {
   "name": "nostics",
   "version": "1.4.0",
-  "description": "Claude Code plugin for nostics",
+  "description": "Agent plugin for nostics (Claude Code, Codex)",
   "author": {
     "name": "Eduardo San Martin Morote"
   }

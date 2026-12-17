@@ -1,11 +1,33 @@
 {
   "hooks": {
+    "BeforeAgent": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${extensionPath}${/}hooks${/}nostics-hook.mjs\" gemini-prompt"
+          }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${extensionPath}${/}hooks${/}nostics-hook.mjs\" gemini-stop"
+          }
+        ]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/check-vite-plugin.sh"
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/nostics-hook.mjs\" prompt"
           }
         ]
       }
@@ -15,7 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/consume-diagnostic.mjs\""
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/nostics-hook.mjs\" stop"
           }
         ]
       }
