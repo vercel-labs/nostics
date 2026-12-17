@@ -90,6 +90,7 @@ const FILES_TO_COMMIT = [
   'packages/unplugin/CHANGELOG.md',
   '.claude-plugin/plugin.json',
   '.claude-plugin/marketplace.json',
+  'gemini-extension.json',
 ]
 
 interface RunOptions {
@@ -322,7 +323,7 @@ async function main() {
 
   const mainPkg = pkgWithVersions.find((p) => p.name === MAIN_PKG_NAME)
   if (mainPkg) {
-    step('\nUpdating Claude plugin manifests...')
+    step('\nUpdating agent plugin manifests...')
     updatePluginManifests(mainPkg.version)
   }
 
@@ -421,6 +422,7 @@ async function main() {
 function updatePluginManifests(newVersion: string) {
   const pluginPath = join(__dirname, '..', '.claude-plugin', 'plugin.json')
   const marketplacePath = join(__dirname, '..', '.claude-plugin', 'marketplace.json')
+  const geminiPath = join(__dirname, '..', 'gemini-extension.json')
 
   const plugin = JSON.parse(fs.readFileSync(pluginPath, 'utf-8'))
   plugin.version = newVersion
@@ -429,6 +431,15 @@ function updatePluginManifests(newVersion: string) {
     dryRun('write', ['.claude-plugin/plugin.json'], { version: plugin.version })
   } else {
     fs.writeFileSync(pluginPath, pluginContent)
+  }
+
+  const gemini = JSON.parse(fs.readFileSync(geminiPath, 'utf-8'))
+  gemini.version = newVersion
+  const geminiContent = `${JSON.stringify(gemini, null, 2)}\n`
+  if (isDryRun) {
+    dryRun('write', ['gemini-extension.json'], { version: gemini.version })
+  } else {
+    fs.writeFileSync(geminiPath, geminiContent)
   }
 
   const marketplace = JSON.parse(fs.readFileSync(marketplacePath, 'utf-8'))

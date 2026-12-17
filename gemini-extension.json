@@ -1,0 +1,5 @@
+{
+  "name": "nostics",
+  "version": "1.4.0",
+  "description": "Agent plugin for nostics: structured diagnostic codes for JavaScript/TypeScript libraries and frameworks"
+}

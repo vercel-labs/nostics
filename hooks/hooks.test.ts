@@ -132,6 +132,53 @@ describe('prompt', () => {
   })
 })
 
+describe('gemini', () => {
+  const logFile = () => join(projectDir, '.nostics.log')
+
+  it('forces a retry with the first diagnostic on AfterAgent', () => {
+    writeFileSync(logFile(), `${logLine('MONEY_W001', 'Unknown currency "EURO"')}\n`)
+
+    const res = runHook('gemini-stop')
+
+    expect(res.status).toBe(0)
+    expect(JSON.parse(res.stdout)).toMatchObject({ decision: 'deny' })
+    expect(JSON.parse(res.stdout).reason).toContain('Unknown currency \\"EURO\\"')
+    expect(readFileSync(logFile(), 'utf8')).toBe('')
+  })
+
+  it('lets the agent stop after one forced continuation', () => {
+    const a = logLine('MONEY_W001', 'Unknown')
+    writeFileSync(logFile(), `${a}\n`)
+
+    const res = runHook('gemini-stop', { input: { stop_hook_active: true } })
+
+    expect(res.status).toBe(0)
+    expect(res.stdout).toBe('')
+    expect(readFileSync(logFile(), 'utf8')).toBe(`${a}\n`)
+  })
+
+  it('injects a pending diagnostic in BeforeAgent', () => {
+    writeFileSync(logFile(), `${logLine('MONEY_W001', 'Unknown')}\n`)
+
+    const res = runHook('gemini-prompt')
+
+    expect(JSON.parse(res.stdout).hookSpecificOutput).toMatchObject({
+      hookEventName: 'BeforeAgent',
+    })
+    expect(JSON.parse(res.stdout).hookSpecificOutput.additionalContext).toContain('MONEY_W001')
+  })
+
+  it('asks to add the collector when the vite config misses it', () => {
+    writeFileSync(join(projectDir, 'vite.config.ts'), 'export default {}\n')
+
+    const res = runHook('gemini-prompt')
+
+    expect(JSON.parse(res.stdout).hookSpecificOutput.additionalContext).toContain(
+      'nosticsCollector',
+    )
+  })
+})
+
 it('fails on an unknown command', () => {
   expect(runHook('nope').status).toBe(1)
 })
