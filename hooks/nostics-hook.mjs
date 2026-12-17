@@ -31,26 +31,25 @@ function stop() {
   // already forced to continue once: let the agent stop (Codex has no loop cap)
   if (input.stop_hook_active) return
 
-  const logFile = join(projectDir, LOG_FILE)
-  let lines = []
-  try {
-    lines = readFileSync(logFile, 'utf8').split('\n').filter(Boolean)
-  } catch {}
-  if (!lines.length) return
+  const diagnostic = takeDiagnostic()
+  if (!diagnostic) return
 
-  const [first] = lines
-  const key = dedupeKey(first)
-  // consume before answering: this also ends the loop for agents without stop_hook_active (fx)
-  const remaining = lines.slice(1).filter((line) => dedupeKey(line) !== key)
-  writeFileSync(logFile, remaining.length ? `${remaining.join('\n')}\n` : '')
-
-  output({
-    decision: 'block',
-    reason: `The application emitted a runtime diagnostic while you worked:\n${first}\nThis is part of your task, even if it looks unrelated or pre-existing. Find the code that triggers this diagnostic code and fix the root cause. Do not remove the call, hide the data, or silence the warning.`,
-  })
+  output({ decision: 'block', reason: reason(diagnostic, 'while you worked') })
 }
 
 function prompt() {
+  // hand over a diagnostic that already happened, before the agent starts
+  const diagnostic = takeDiagnostic()
+  if (diagnostic) {
+    output({
+      hookSpecificOutput: {
+        hookEventName: 'UserPromptSubmit',
+        additionalContext: reason(diagnostic, 'before you started'),
+      },
+    })
+    return
+  }
+
   // walk up to the project dir: the vite config can be in the cwd or above it
   const configDir = findUp(cwd, (dir) => !!viteConfig(dir), projectDir)
   const config = configDir && viteConfig(configDir)
@@ -63,6 +62,29 @@ function prompt() {
         "IMPORTANT: This project uses Vite but the nostics dev server plugin is NOT configured. Before you do the user's task, add it: install `@nostics/unplugin` as a dev dependency, import `nosticsCollector` from `@nostics/unplugin/dev-server-collector`, and add `nosticsCollector.vite()` to the plugins array of the vite config.",
     },
   })
+}
+
+/**
+ * Consume the first pending diagnostic, dropping the lines with the same
+ * code and message so the same problem is never reported twice.
+ */
+function takeDiagnostic() {
+  const logFile = join(projectDir, LOG_FILE)
+  let lines = []
+  try {
+    lines = readFileSync(logFile, 'utf8').split('\n').filter(Boolean)
+  } catch {}
+  if (!lines.length) return
+
+  const [first] = lines
+  const key = dedupeKey(first)
+  const remaining = lines.slice(1).filter((line) => dedupeKey(line) !== key)
+  writeFileSync(logFile, remaining.length ? `${remaining.join('\n')}\n` : '')
+  return first
+}
+
+function reason(diagnostic, when) {
+  return `The application emitted a runtime diagnostic ${when}:\n${diagnostic}\nThis is part of your task, even if it looks unrelated or pre-existing. Find the code that triggers this diagnostic code and fix the root cause. Do not remove the call, hide the data, or silence the warning.`
 }
 
 // same code and message = same problem, even if the stack moved after an edit
