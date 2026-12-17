@@ -107,12 +107,13 @@ function readLines(file) {
  * a message: keep only the known fields, with a valid shape and a size cap.
  */
 function cleanDiagnostic(line, projectDir) {
-  let d
+  // a record that fails to clean is dropped: it must never block the queue
   try {
-    d = JSON.parse(line)
-  } catch {
-    return
-  }
+    return sanitize(JSON.parse(line), projectDir)
+  } catch {}
+}
+
+function sanitize(d, projectDir) {
   if (!d || typeof d !== 'object') return
   if (typeof d.name !== 'string' || !CODE_RE.test(d.name)) return
   if (typeof d.why !== 'string') return
@@ -180,7 +181,11 @@ function isProjectLocation(location, projectDir) {
     if (!path.startsWith('/@fs/')) return !path.startsWith('/@') && !path.includes('..')
     path = path.slice('/@fs'.length)
   } else if (path.startsWith('file://')) {
-    path = decodeURI(path.slice('file://'.length))
+    try {
+      path = decodeURI(path.slice('file://'.length))
+    } catch {
+      return false
+    }
   }
   return isAbsolute(path) && isInside(path, projectDir)
 }

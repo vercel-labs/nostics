@@ -301,6 +301,33 @@ describe('untrusted log lines', () => {
       expect(reason).not.toContain(bad)
     }
   })
+
+  it('drops file URL frames with malformed percent encoding', () => {
+    writeFileSync(
+      logFile(),
+      [
+        JSON.stringify({
+          name: 'MONEY_W001',
+          why: 'Unknown',
+          stack: [
+            'MONEY_W001: Unknown',
+            `    at bad (file://${projectDir}/src/%E0%A4%A.ts:1:1)`,
+            `    at good (file://${projectDir}/src/money.ts:2:3)`,
+          ].join('\n'),
+        }),
+        logLine('MONEY_E002', 'Negative amount'),
+      ].join('\n'),
+    )
+
+    const first = runHook('stop')
+    expect(first.status).toBe(0)
+    const reason = JSON.parse(first.stdout).reason as string
+    expect(reason).toContain('MONEY_W001')
+    expect(reason).toContain(`at good (file://${projectDir}/src/money.ts:2:3)`)
+    expect(reason).not.toContain('%E0')
+    expect(deliver()).toContain('MONEY_E002')
+    expect(readFileSync(logFile(), 'utf8')).toBe('')
+  })
 })
 
 it('fails on an unknown command', () => {
