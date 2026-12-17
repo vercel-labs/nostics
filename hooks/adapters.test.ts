@@ -46,6 +46,22 @@ describe('pi', () => {
     expect(readFileSync(logFile, 'utf8')).toBe('')
   })
 
+  it('continues up to 5 times, reports the rest, and counts again on a new run', () => {
+    const lines = Array.from({ length: 7 }, (_, i) => logLine(`MONEY_W00${i}`, 'Unknown'))
+    writeFileSync(logFile, `${lines.join('\n')}\n`)
+    const handlers = setup()
+    const settle = () => handlers.agent_before_settle({ entries: [] }, { cwd: projectDir })
+
+    const results = Array.from({ length: 7 }, settle)
+
+    expect(results[4].entries[0].content).toContain('MONEY_W004')
+    expect(results[5].entries[0].content).toContain('2 more')
+    expect(results[6]).toBeUndefined()
+
+    handlers.before_agent_start({}, { cwd: projectDir })
+    expect(settle().entries[0].content).toContain('MONEY_W006')
+  })
+
   it('lets Pi settle when the log is empty', () => {
     const handlers = setup()
 

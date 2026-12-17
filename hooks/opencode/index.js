@@ -1,6 +1,12 @@
 // OpenCode v2 plugin for nostics. Loaded through the `./server` export of the
 // nostics package, or from a local `.opencode/plugins/nostics` directory.
-import { missingCollector, projectDirFrom, reason, takeDiagnostic } from '../nostics-core.mjs'
+import {
+  missingCollector,
+  projectDirFrom,
+  reason,
+  stopReason,
+  takeDiagnostic,
+} from '../nostics-core.mjs'
 
 export default {
   id: 'nostics',
@@ -8,10 +14,12 @@ export default {
     const directory = ctx.location.project?.canonical || ctx.location.directory
     const projectDir = projectDirFrom(directory)
     let askedForCollector = false
+    let forced = 0
 
     // before a prompt is admitted: hand over a diagnostic that already happened
     await ctx.session.hook('prompt', (event) => {
       if (!event.prompt?.text) return
+      forced = 0
 
       const diagnostic = takeDiagnostic(projectDir)
       if (diagnostic) {
@@ -27,15 +35,13 @@ export default {
       event.prompt.text += `\n\n${missing}`
     })
 
-    // before the session goes idle: force one continuation with the next diagnostic
+    // before the session goes idle: continue with the next diagnostic, up to the cap
     await ctx.session.hook('experimental.idle', async (event) => {
-      const diagnostic = takeDiagnostic(projectDir)
-      if (!diagnostic) return
+      const text = stopReason(projectDir, forced)
+      if (!text) return
+      forced++
 
-      await ctx.session.synthetic({
-        sessionID: event.sessionID,
-        text: reason(diagnostic, 'while you worked'),
-      })
+      await ctx.session.synthetic({ sessionID: event.sessionID, text })
     })
   },
 }

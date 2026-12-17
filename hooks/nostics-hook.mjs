@@ -3,9 +3,17 @@
 // Usage: nostics-hook prompt | nostics-hook stop
 //        nostics-hook gemini-prompt (BeforeAgent) | nostics-hook gemini-stop (AfterAgent)
 
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { missingCollector, projectDirFrom, reason, takeDiagnostic } from './nostics-core.mjs'
+import { createHash } from 'node:crypto'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import {
+  missingCollector,
+  projectDirFrom,
+  reason,
+  stopReason,
+  takeDiagnostic,
+} from './nostics-core.mjs'
 
 let input = {}
 try {
@@ -14,6 +22,15 @@ try {
 
 const cwd = resolve(input.cwd || process.cwd())
 const projectDir = projectDirFrom(cwd, process.env.CLAUDE_PROJECT_DIR || undefined)
+
+// each hook run is a new process: keep the forced continuation count in a temp file
+const counterFile = join(
+  tmpdir(),
+  `nostics-hook-${createHash('sha256')
+    .update(input.session_id || projectDir)
+    .digest('hex')
+    .slice(0, 16)}`,
+)
 
 const command = process.argv[2]
 if (command === 'stop') stop()
@@ -28,16 +45,12 @@ else {
 }
 
 function stop() {
-  // already forced to continue once: let the agent stop (Codex has no loop cap)
-  if (input.stop_hook_active) return
-
-  const diagnostic = takeDiagnostic(projectDir)
-  if (!diagnostic) return
-
-  output({ decision: 'block', reason: reason(diagnostic, 'while you worked') })
+  const text = nextStopReason()
+  if (text) output({ decision: 'block', reason: text })
 }
 
 function prompt() {
+  resetForced()
   // hand over a diagnostic that already happened, before the agent starts
   const diagnostic = takeDiagnostic(projectDir)
   if (diagnostic) {
@@ -62,16 +75,12 @@ function prompt() {
 }
 
 function geminiStop() {
-  // already forced to continue once: let the agent stop
-  if (input.stop_hook_active) return
-
-  const diagnostic = takeDiagnostic(projectDir)
-  if (!diagnostic) return
-
-  output({ decision: 'deny', reason: reason(diagnostic, 'while you worked') })
+  const text = nextStopReason()
+  if (text) output({ decision: 'deny', reason: text })
 }
 
 function geminiPrompt() {
+  resetForced()
   // hand over a diagnostic that already happened, before the agent starts
   const diagnostic = takeDiagnostic(projectDir)
   if (diagnostic) {
@@ -93,6 +102,28 @@ function geminiPrompt() {
       additionalContext: missing,
     },
   })
+}
+
+function nextStopReason() {
+  // a stop that no hook forced starts a new count
+  if (input.stop_hook_active === false) resetForced()
+  const forced = readForced()
+  const text = stopReason(projectDir, forced)
+  if (text) writeFileSync(counterFile, String(forced + 1))
+  else resetForced()
+  return text
+}
+
+function readForced() {
+  try {
+    return Number(readFileSync(counterFile, 'utf8')) || 0
+  } catch {
+    return 0
+  }
+}
+
+function resetForced() {
+  rmSync(counterFile, { force: true })
 }
 
 function output(json) {
